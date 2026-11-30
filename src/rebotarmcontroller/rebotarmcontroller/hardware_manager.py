@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import Future
 import functools
 import threading
 import time
@@ -47,6 +48,8 @@ class HardwareManager:
         channel: str = "",
     ) -> None:
         self._cmd_lock = threading.RLock()
+        self._power_stop = Future()  # no power session yet: a stop must not turn torque on
+        self._power_stop.set_result(None)
         self._mit_stream: dict[str, np.ndarray] | None = None
         self._mit_stream_stopped = False
         self._mit_stream_stop_reason = ""
@@ -181,6 +184,7 @@ class HardwareManager:
             return
         try:
             self._robot.connect()
+            self._new_power_session()
             if self.has_gripper:
                 self._gripper_target_position = self.get_gripper_state()[0]
             self._start_endpos_loop()
@@ -270,7 +274,14 @@ class HardwareManager:
         self._enabled = True
         self.set_state_machine("IDLE")
 
+    def _new_power_session(self):
+        if self._power_stop is not None and not self._power_stop.done():
+            raise RuntimeError("cannot enable during safe home")
+        self._power_stop = None
+
+    @_locked
     def enable(self) -> None:
+        self._new_power_session()
         self.start_endpos_control()
         self._mit_stream_guard_reason = ""
 
@@ -286,6 +297,27 @@ class HardwareManager:
         self._enabled = False
         self._mit_stream_guard_reason = ""
         self.set_state_machine("IDLE")
+
+    @_locked
+    def claim_power_stop(self):
+        # The guard claims before releasing the command lock, even if its worker starts late.
+        if self._power_stop is not None:
+            return self._power_stop, False
+        self._power_stop = Future()
+        return self._power_stop, True
+
+    def safe_home_and_disable(self, on_started, claim=None):
+        result, owner = self.claim_power_stop() if claim is None else claim
+        if owner:
+            try:
+                self.safe_home(on_started)
+                self.disable()
+            except BaseException as exc:
+                result.set_exception(exc)
+                raise
+            result.set_result(None)
+        else:
+            result.result()  # outside the command lock; the owner needs it to move and disable
 
     def safe_home(self, on_started=lambda: None) -> None:
         """Home the arm; on_started runs once the state is SAFE_HOMING, before the arm moves."""
@@ -453,6 +485,8 @@ class HardwareManager:
         # Torque must be on, holding the measured pose, before any stream command (Tianchong approved 2026-09-23 17:13 CDT).
         if not (self._enabled and self.control_loop_active):
             raise MitStreamRejected("MIT stream requires the arm to be enabled first (call enable)")
+        if self._power_stop is not None:
+            raise MitStreamRejected("power session is returning home")
         if self._mit_stream_guard_reason:
             raise MitStreamRejected(f"MIT stream stopped: {self._mit_stream_guard_reason}; call enable to reset")
         if self._mit_stream_stopped:
@@ -469,7 +503,9 @@ class HardwareManager:
                 raise MitStreamRejected(reason + "; stream not started")
             self._stop_mit_stream(reason)
             self._mit_stream_guard_reason = reason
-            raise MitStreamGuardTripped(reason + "; returning home, stream refused until enable")
+            error = MitStreamGuardTripped(reason + "; returning home, stream refused until enable")
+            error.claim = self.claim_power_stop()
+            raise error
         started = self._state_machine != "MIT_STREAMING"
         if started and self._state_machine in ("TRAJ_RUNNING", "GRAVITY_COMP", "SAFE_HOMING"):
             raise MitStreamRejected(f"rejecting MIT stream in state {self._state_machine}")
@@ -542,6 +578,7 @@ class HardwareManager:
             raise RuntimeError(
                 f"rejecting gravity compensation in state {self._state_machine}"
             )
+        self._new_power_session()
         self.stop_gravity_compensation()
         if not self._enabled:
             self._arm_group.enable()

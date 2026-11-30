@@ -106,7 +106,7 @@ class MotorPassthrough:
                                                 msg.header.stamp.sec * 10**9 + msg.header.stamp.nanosec)
         except MitStreamGuardTripped as exc:
             self._node.get_logger().warn(f"arm MIT stream command rejected: {exc}")
-            threading.Thread(target=self._home_after_guard, daemon=True).start()
+            threading.Thread(target=self._home_after_guard, args=(exc.claim,), daemon=True).start()
             return
         except MitStreamRejected as exc:  # refusals are routine; any other error crashes
             self._node.get_logger().warn(f"arm MIT stream command rejected: {exc}")
@@ -114,9 +114,8 @@ class MotorPassthrough:
         if started:
             self._node.publish_arm_status()
 
-    def _home_after_guard(self) -> None:
-        self._hardware.safe_home(on_started=self._node.publish_arm_status)   # SAFE_HOMING tells the streamer
-        self._hardware.disable()                                           # at rest at home: torque off
+    def _home_after_guard(self, claim) -> None:
+        self._hardware.safe_home_and_disable(self._node.publish_arm_status, claim)
         self._node.publish_arm_status()
 
     def _make_joint_callback(self, joint_name: str, label: str, command) -> object:
