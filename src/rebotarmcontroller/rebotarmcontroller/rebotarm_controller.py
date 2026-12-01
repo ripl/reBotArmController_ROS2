@@ -93,7 +93,8 @@ def main(args=None) -> None:
         node.shutdown()
         executor.shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

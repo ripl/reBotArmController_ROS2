@@ -20,6 +20,7 @@ class ArmServices:
             (Trigger, "enable", self.enable, node.slow_group),
             (Trigger, "disable", self.disable, node.slow_group),
             (Trigger, "safe_home", self.safe_home, node.slow_group),
+            (Trigger, "safe_home_and_disable", self.safe_home_and_disable, node.slow_group),
             (
                 Trigger,
                 "gravity_compensation/start",
@@ -69,6 +70,10 @@ class ArmServices:
 
     def safe_home(self, _request, response):
         return self._run(response, self._hardware.safe_home, "safe_home complete")
+
+    def safe_home_and_disable(self, _request, response):
+        return self._run(response, lambda: self._hardware.safe_home_and_disable(self._node.publish_arm_status),
+                         "safe home and disable complete", read_hardware=False)
 
     def start_gravity_compensation(self, _request, response):
         return self._run(
