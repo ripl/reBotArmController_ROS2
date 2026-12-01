@@ -310,7 +310,8 @@ class HardwareManager:
         result, owner = self.claim_power_stop() if claim is None else claim
         if owner:
             try:
-                self.safe_home(on_started)
+                if self.enabled:
+                    self.safe_home(on_started)
                 self.disable()
             except BaseException as exc:
                 result.set_exception(exc)

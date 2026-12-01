@@ -64,11 +64,15 @@ class JointStatePublisher:
         self.publish_status()
 
     def publish(self) -> None:
-        try:
+        if not self._hardware.control_loop_active:
+            if not self._hardware._cmd_lock.acquire(blocking=False):
+                return
+            try:
+                pos, vel, effort = self._hardware.get_joint_state()
+            finally:
+                self._hardware._cmd_lock.release()
+        else:
             pos, vel, effort = self._hardware.get_joint_state()
-        except Exception as exc:
-            self._node.get_logger().warn(f"joint state read failed: {exc}")
-            return
 
         msg = JointState()
         msg.header.stamp = self._node.get_clock().now().to_msg()
